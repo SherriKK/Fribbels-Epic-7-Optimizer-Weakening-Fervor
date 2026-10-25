@@ -100,8 +100,10 @@ export default class AppUpdater {
   constructor() {
     log.transports.file.level = 'info';
     autoUpdater.logger = log;
-    autoUpdater.allowDowngrade = true;
-    autoUpdater.checkForUpdatesAndNotify();
+    autoUpdater.allowDowngrade = false;
+    autoUpdater.autoDownload = false;
+    autoUpdater.autoInstallOnAppQuit = false;
+    // autoUpdater.checkForUpdatesAndNotify(); // disabled in custom build
   }
 }
 
@@ -215,7 +217,7 @@ const createWindow = async () => {
   });
 
   mainWindow.once("ready-to-show", () => {
-    autoUpdater.checkForUpdatesAndNotify();
+    // autoUpdater.checkForUpdatesAndNotify(); // disabled in custom build
   });
 
 
@@ -227,11 +229,7 @@ const createWindow = async () => {
 
   new AppUpdater();
 
-  require('update-electron-app')({
-    repo: 'fribbels/Fribbels-Epic-7-Optimizer',
-    updateInterval: '5 minutes',
-    // logger: require('electron-log')
-  })
+  // update-electron-app disabled in custom build
 };
 
 /**

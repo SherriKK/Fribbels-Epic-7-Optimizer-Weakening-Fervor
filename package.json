@@ -122,13 +122,7 @@
     "extraFiles": [
       "./data/**",
       "./app/locales/**"
-    ],
-    "publish": {
-      "provider": "github",
-      "owner": "fribbels",
-      "repo": "Fribbels-Epic-7-Optimizer",
-      "private": false
-    }
+    ]
   },
   "jest": {
     "testURL": "http://localhost/",
@@ -234,7 +228,6 @@
     "jest": "^26.1.0",
     "lint-staged": "^10.2.11",
     "mini-css-extract-plugin": "^0.9.0",
-    "node-sass": "^4.14.1",
     "opencollective-postinstall": "^2.0.3",
     "optimize-css-assets-webpack-plugin": "^5.0.3",
     "prettier": "^2.0.5",
@@ -284,13 +277,9 @@
     "redux": "^4.0.5",
     "redux-thunk": "^2.3.0",
     "regenerator-runtime": "^0.13.5",
+    "sass": "^1.70.0",
     "source-map-support": "^0.5.19",
     "watchpack": "^1.7.4"
-  },
-  "devEngines": {
-    "node": ">=7.x",
-    "npm": ">=4.x",
-    "yarn": ">=0.21.3"
   },
   "collective": {
     "url": "https://opencollective.com/electron-react-boilerplate-594"

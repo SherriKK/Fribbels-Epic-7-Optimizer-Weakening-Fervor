@@ -46,6 +46,7 @@ public class GpuOptimizerKernel extends Kernel {
 
     @Constant final int SETTING_RAGE_SET;
     @Constant final int SETTING_PEN_SET;
+    @Constant final int SETTING_FERVOR_SET;
 
     @Constant final float baseAtk;
     @Constant final float baseHp;
@@ -226,6 +227,7 @@ public class GpuOptimizerKernel extends Kernel {
             final float bonusMaxHp,
             final int SETTING_RAGE_SET,
             final int SETTING_PEN_SET,
+            final int SETTING_FERVOR_SET,
             final HeroStats base,
             final Hero hero,
             final long argSize,
@@ -341,6 +343,7 @@ public class GpuOptimizerKernel extends Kernel {
 
         this.SETTING_RAGE_SET = SETTING_RAGE_SET;
         this.SETTING_PEN_SET = SETTING_PEN_SET;
+        this.SETTING_FERVOR_SET = SETTING_FERVOR_SET;
 
         this.baseAtk = base.atk;
         this.baseHp = base.hp;
@@ -703,6 +706,7 @@ public class GpuOptimizerKernel extends Kernel {
             final int warfareSet = (int)((setSolutionBitMasks[setIndex] >>> 32) & 1L);
             final int pursuitSet = (int)((setSolutionBitMasks[setIndex] >>> 33) & 1L);
             final int weakeningSet = (int)((setSolutionBitMasks[setIndex] >>> 34) & 1L);
+            final int fervorActive = (int)((setSolutionBitMasks[setIndex] >>> 35) & 1L);
 
             // Set calculations using localbuffer instead off mask
 //            localSetsBuffer[setJump] = 0;
@@ -760,7 +764,8 @@ public class GpuOptimizerKernel extends Kernel {
             final float penMultiplier = max(1, penSetOn * SETTING_PEN_SET * penSetDmgBonus);
             final float torrentMultiplier = max(0, torrentSet * 0.1f);
             final float spdDiv1000 = (float)spd/1000;
-            final float pctDmgMultiplier = 1 + rageMultiplier + torrentMultiplier;
+            final float fervorMultiplier = fervorActive * SETTING_FERVOR_SET * 0.2f;
+            final float pctDmgMultiplier = 1 + rageMultiplier + torrentMultiplier + fervorMultiplier;
 
             final int ehp = (int) (hp * (def/300 + 1));
             final int hpps = (int) (hp*spdDiv1000);

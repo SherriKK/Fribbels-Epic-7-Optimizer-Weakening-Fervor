@@ -67,6 +67,7 @@ public class OptimizationRequestHandler extends RequestHandler implements HttpHa
     private AtomicLong resultsCounter = new AtomicLong(0);
 
     private long[] setSolutionBitMasks;
+    private final java.util.concurrent.atomic.AtomicBoolean bitMasksStarted = new java.util.concurrent.atomic.AtomicBoolean(false);
 
     private boolean canUseGpu = true;
 
@@ -95,6 +96,10 @@ public class OptimizationRequestHandler extends RequestHandler implements HttpHa
             ExecutorService t = Executors.newFixedThreadPool(3);
             t.execute(() -> {
                 try {
+                    // Build the table only once; it never changes between calls.
+                    if (!bitMasksStarted.compareAndSet(false, true)) {
+                        return;
+                    }
                     System.out.println("Starting setSolutionBitMasks generation...");
                     long start = System.currentTimeMillis();
                     setSolutionBitMasks = new long[SET_EXPONENTIAL];
@@ -193,6 +198,7 @@ public class OptimizationRequestHandler extends RequestHandler implements HttpHa
                     System.out.println("Finished setSolutionBitMasks generation in " + (System.currentTimeMillis() - start) + "ms. First element: " + setSolutionBitMasks[0] + ", Last element: " + setSolutionBitMasks[setSolutionBitMasks.length - 1]);
                 } catch (Throwable e) {
                      System.err.println("Error generating set solution bit masks: ");
+                     bitMasksStarted.set(false);
                      e.printStackTrace();
                 }
             });
@@ -694,6 +700,7 @@ public class OptimizationRequestHandler extends RequestHandler implements HttpHa
 
         final int SETTING_RAGE_SET = StatCalculator.SETTING_RAGE_SET ? 1 : 0;
         final int SETTING_PEN_SET = StatCalculator.SETTING_PEN_SET ? 1 : 0;
+        final int SETTING_FERVOR_SET = StatCalculator.SETTING_FERVOR_SET ? 1 : 0;
 
         final long maxPerms = wSize * hSize * aSize * nSize * rSize * bSize;
 
@@ -737,6 +744,7 @@ public class OptimizationRequestHandler extends RequestHandler implements HttpHa
                     bonusMaxHp,
                     SETTING_RAGE_SET,
                     SETTING_PEN_SET,
+                    SETTING_FERVOR_SET,
                     base,
                     hero,
                     ARG_COUNT,
@@ -1445,6 +1453,7 @@ public class OptimizationRequestHandler extends RequestHandler implements HttpHa
             final float bonusMaxHp,
             final int SETTING_RAGE_SET,
             final int SETTING_PEN_SET,
+            final int SETTING_FERVOR_SET,
             final HeroStats base,
             final Hero hero,
             final long argSize,
@@ -1482,6 +1491,7 @@ public class OptimizationRequestHandler extends RequestHandler implements HttpHa
                     bonusMaxHp,
                     SETTING_RAGE_SET,
                     SETTING_PEN_SET,
+                    SETTING_FERVOR_SET,
                     base,
                     hero,
                     argSize,
@@ -1519,6 +1529,7 @@ public class OptimizationRequestHandler extends RequestHandler implements HttpHa
                 bonusMaxHp,
                 SETTING_RAGE_SET,
                 SETTING_PEN_SET,
+                SETTING_FERVOR_SET,
                 base,
                 hero,
                 argSize,
