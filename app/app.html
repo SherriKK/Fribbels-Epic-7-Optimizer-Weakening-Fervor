@@ -65,7 +65,7 @@ window.jQuery = $;
   <label for="tab4" class="tabLabel" id="tab4label" data-t>Heroes</label>
   <!-- Tab 5 -->
   <input type="radio" name="tabset" id="tab5">
-  <label for="tab5" class="tabLabel" id="tab5label" data-t>Enhancing</label>
+  <label for="tab5" class="tabLabel" id="tab5label" data-t>Upgrade Advisor</label>
 
   <input type="radio" name="tabset" id="tab6" >
   <label for="tab6" class="tabLabel" data-t>Importer</label>
@@ -1624,7 +1624,31 @@ window.jQuery = $;
 
 
 
-    <div id="enhancingSection" class="tab-panel">
+    <div id="enhancingSection" class="tab-panel" style="overflow-y: auto;">
+
+      <div id="upgradeAdvisor" style="padding: 8px 4px 16px 4px;">
+        <div class="panelLabel">
+          <div class="panelLabelText">Upgrade advisor</div>
+        </div>
+        <div style="display:flex; flex-wrap:wrap; align-items:center; gap:12px; margin:8px 0; color: var(--font-color);">
+          <span>Speed target <input id="advSpeedTarget" type="number" min="0" style="width:50px"></span>
+          <span>Score at +12 <input id="advScoreAt12" type="number" min="0" style="width:50px"></span>
+          <span>Tank/bruiser allowance <input id="advRoleAllowance" type="number" min="0" style="width:50px"></span>
+          <label><input id="advSpeedAllSets" type="checkbox"> Speed check on all sets</label>
+          <select id="advShow">
+            <option value="active">Upgrade + Stop</option>
+            <option value="upgrade">Upgrade only</option>
+            <option value="stop">Stop only</option>
+            <option value="all">All (include Skip)</option>
+          </select>
+          <input type="submit" value="Refresh" class="gearPreviewButton" id="advRefresh">
+          <input type="submit" value="Record upgrade" class="gearPreviewButton" id="advRecord">
+          <input type="submit" value="Undo last record" class="gearPreviewButton" id="advUndo">
+          <span id="advCount"></span>
+        </div>
+        <div style="opacity:0.75; margin-bottom:6px; color: var(--font-color);">Click a row to analyze it below. Double-click (or Record upgrade) after enhancing in game to enter where the rolls landed.</div>
+        <div id="advisor-grid" class="ag-theme-balham" style="height: 320px; width: 100%;"></div>
+      </div>
 
       <div class="enhanceGuide" data-t>
         Click on the magnifying glass on an item to analyze it.

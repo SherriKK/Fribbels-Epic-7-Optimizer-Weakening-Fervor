@@ -1,0 +1,731 @@
+/*
+    Upgrade Advisor (custom build)
+
+    Lists every Heroic/Epic piece below +15 with a verdict:
+      Upgrade  - worth rolling to the next checkpoint
+      Stop     - stop here, sell or extract
+      Skip     - not worth starting at all
+    Rules are beginner defaults from community guides; the numbers are editable
+    at the top of the tab. Advice only: nothing is ever deleted or sold.
+
+    Click a row: its upgrade panel opens on the right and the existing Enhancing
+    analysis below. After each +3 in game, click the substat that went up, enter
+    the amount and save; the item is saved the same way the Gear tab's edit
+    button saves it.
+*/
+
+const STORAGE_KEY = 'upgradeAdvisorSettings';
+const DEFAULTS = {
+    speedTarget: 12,        // speed wanted at +15 on speed-checked gear
+    scoreAt12: 72,          // gear score wanted at +12
+    roleAllowance: 8,       // lower score bar for tank / bruiser / res support gear
+    speedCheckAllSets: false,
+    show: 'active',         // active | upgrade | stop | all
+    set: '',                // '' = all sets
+    slot: ''                // '' = all gear slots
+};
+
+const WEIGHTS = {
+    AttackPercent: 1,
+    DefensePercent: 1,
+    HealthPercent: 1,
+    EffectivenessPercent: 1,
+    EffectResistancePercent: 1,
+    Attack: 3.46 / 39,
+    Health: 3.09 / 174,
+    Defense: 4.99 / 31,
+    CriticalHitDamagePercent: 8 / 7,
+    CriticalHitChancePercent: 8 / 5,
+    Speed: 8 / 4
+};
+
+// Average and maximum value of one upgrade roll, from the app's own roll tables
+const ROLLS = {
+    85: {
+        Plain: {avg: 6, max: 8},
+        CriticalHitChancePercent: {avg: 4, max: 5},
+        CriticalHitDamagePercent: {avg: 5.5, max: 7},
+        Speed: {avg: 3, max: 4},
+        Attack: {avg: 39, max: 46},
+        Defense: {avg: 31, max: 35},
+        Health: {avg: 179, max: 202}
+    },
+    88: {
+        Plain: {avg: 7, max: 9},
+        CriticalHitChancePercent: {avg: 4.5, max: 6},
+        CriticalHitDamagePercent: {avg: 6, max: 8},
+        Speed: {avg: 3.5, max: 4},
+        Attack: {avg: 45, max: 53},
+        Defense: {avg: 36, max: 40},
+        Health: {avg: 203, max: 229}
+    }
+};
+
+const PLAIN = ['AttackPercent', 'DefensePercent', 'HealthPercent', 'EffectivenessPercent', 'EffectResistancePercent'];
+const FLAT = ['Attack', 'Defense', 'Health'];
+const ALL_SUBS = ['AttackPercent', 'Attack', 'DefensePercent', 'Defense', 'HealthPercent', 'Health',
+    'Speed', 'CriticalHitChancePercent', 'CriticalHitDamagePercent', 'EffectivenessPercent', 'EffectResistancePercent'];
+
+const READABLE = {
+    Attack: 'Attack', AttackPercent: 'Attack %', Defense: 'Defense', DefensePercent: 'Defense %',
+    Health: 'Health', HealthPercent: 'Health %', Speed: 'Speed',
+    CriticalHitChancePercent: 'Crit Chance', CriticalHitDamagePercent: 'Crit Dmg',
+    EffectivenessPercent: 'Effectiveness', EffectResistancePercent: 'Effect Resist'
+};
+
+// Order of GearRating's archetypes: DPS, Speed, Debuff, Res Support, Tank, Bruiser, Atk DPS, Nuke
+const ROLE_NAMES = ['DPS', 'Speed', 'Debuff', 'Res Support', 'Tank', 'Bruiser', 'Atk DPS', 'Nuke'];
+const DEFENSIVE_ROLES = [3, 4, 5];
+
+// Main stat multiplier by enhance level (+0 .. +15)
+const MAIN_MULT = [1, 1.2, 1.4, 1.6, 1.8, 2, 2.2, 2.4, 2.6, 2.8, 3, 3.3, 3.6, 3.9, 4.25, 5];
+
+const VERDICT_ORDER = {Upgrade: 0, Stop: 1, Skip: 2};
+
+var settings = loadSettings();
+var grid = null;
+var rows = [];
+var lastBackup = null;
+
+function loadSettings() {
+    try {
+        return Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}'));
+    } catch (e) {
+        return Object.assign({}, DEFAULTS);
+    }
+}
+
+function saveSettings() {
+    try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+    } catch (e) {}
+}
+
+function rollTable(item) {
+    return item.level >= 88 ? ROLLS[88] : ROLLS[85];
+}
+
+function rollInfo(item, type) {
+    const table = rollTable(item);
+    return PLAIN.includes(type) ? table.Plain : table[type];
+}
+
+function bestRoleIndex(item) {
+    if (typeof GearRating === 'undefined' || !item.augmentedStats) return -1;
+    const warn = console.warn;
+    console.warn = () => {};
+    try {
+        const ratings = GearRating.rate(item);
+        var best = -1;
+        var bestScore = -1;
+        ratings.forEach((r, i) => {
+            if (r.score > bestScore) {
+                bestScore = r.score;
+                best = i;
+            }
+        });
+        return best;
+    } catch (e) {
+        return -1;
+    } finally {
+        console.warn = warn;
+    }
+}
+
+/*
+    Returns null for finished (+15) gear, otherwise a row for the grid.
+*/
+function analyze(item, s) {
+    if (!item || item.enhance >= 15) return null;
+
+    const subs = item.substats || [];
+    const types = subs.map(x => x.type);
+    const has = t => types.includes(t);
+    const stage = Math.floor(item.enhance / 3);          // checkpoints already passed
+    const nextCheckpoint = Math.min(15, (stage + 1) * 3);
+    const rollsLeft = 5 - stage;
+    const heroicNewSubPending = item.rank == 'Heroic' && subs.length < 4 && item.enhance < 12;
+    const existingRollsLeft = Math.max(0, rollsLeft - (heroicNewSubPending ? 1 : 0));
+    const score = Math.round(item.reforgedWss || item.wss || 0);
+    const role = bestRoleIndex(item);
+
+    const row = {
+        id: item.id,
+        item: item,
+        set: item.set,
+        gear: item.gear,
+        rank: item.rank,
+        level: item.level,
+        enhance: item.enhance,
+        main: READABLE[item.main && item.main.type] || (item.main && item.main.type) || '',
+        role: role >= 0 ? ROLE_NAMES[role] : '',
+        score: score,
+        equipped: item.equippedByName || '',
+        verdict: 'Upgrade',
+        reason: '',
+        speedNow: '',
+        speedExp: '',
+        speedBest: '',
+        scoreExp: '',
+        priority: 0
+    };
+
+    const finish = (verdict, reason) => {
+        row.verdict = verdict;
+        row.reason = reason;
+        return row;
+    };
+
+    // Not worth starting
+    if (item.level == 0) return finish('Skip', 'Scan problem: fix this item on the Gear tab (Level = 0 filter) first');
+    if (item.rank != 'Epic' && item.rank != 'Heroic') return finish('Skip', 'Below Heroic (purple): not worth enhancing');
+    if (item.level < 85) return finish('Skip', 'Below level 85: not worth enhancing');
+
+    // Estimates
+    const tableSpeed = rollTable(item).Speed;
+    const spd = subs.find(x => x.type == 'Speed');
+    const nSubs = Math.max(subs.length, 1);
+    if (spd) {
+        row.speedNow = spd.value;
+        row.speedExp = Math.round(spd.value + existingRollsLeft * tableSpeed.avg / nSubs);
+        row.speedBest = spd.value + existingRollsLeft * tableSpeed.max;
+    } else if (heroicNewSubPending) {
+        row.speedNow = 0;
+        row.speedBest = tableSpeed.max * (rollsLeft >= 2 ? 2 : 1);
+    }
+
+    var avgGain = 0;
+    for (var sub of subs) {
+        const info = rollInfo(item, sub.type);
+        if (info) avgGain += info.avg * (WEIGHTS[sub.type] || 0);
+    }
+    avgGain = avgGain / nSubs;
+    row.scoreExp = Math.round(score + existingRollsLeft * avgGain + (heroicNewSubPending ? 6 : 0));
+    row.priority = row.scoreExp + (spd ? (row.speedExp || 0) : 0);
+
+    // Stat mixes no hero uses
+    const eff = has('EffectivenessPercent');
+    const res = has('EffectResistancePercent');
+    const flat = types.some(t => FLAT.includes(t));
+    const crit = has('CriticalHitChancePercent') || has('CriticalHitDamagePercent');
+    var badMix = '';
+    if (eff && res) badMix = 'Effectiveness + Effect Resist';
+    else if (eff && flat) badMix = 'Effectiveness + flat stats';
+    else if ((eff || res) && crit) badMix = (eff ? 'Effectiveness' : 'Effect Resist') + ' + crit';
+    if (badMix) {
+        return finish(item.enhance < 3 ? 'Skip' : 'Stop', 'Stat mix no hero really uses (' + badMix + ')');
+    }
+
+    // Upgrades wasted on flat stats
+    const wasted = subs.filter(x => FLAT.includes(x.type))
+        .reduce((total, x) => total + Math.max(0, (x.rolls || 1) - 1), 0);
+    if (wasted >= 2) {
+        return finish('Stop', wasted + ' upgrades already landed on flat stats');
+    }
+
+    // Speed checks
+    const speedTracked = spd && (item.set == 'SpeedSet' || s.speedCheckAllSets);
+    if (speedTracked) {
+        const speedGained = (spd.rolls || 1) - 1;
+        const checkStage = item.rank == 'Heroic' ? 1 : 2;   // purple at +3, red at +6
+        if (stage >= checkStage && speedGained == 0) {
+            return finish('Stop', 'Speed check failed: speed did not roll by +' + (checkStage * 3));
+        }
+        if (row.speedBest < s.speedTarget) {
+            return finish('Stop', 'Even perfect rolls only reach ' + row.speedBest + ' speed (target ' + s.speedTarget + ')');
+        }
+    }
+
+    // Score pace at +9 and +12
+    const bar12 = s.scoreAt12 - (DEFENSIVE_ROLES.includes(role) ? s.roleAllowance : 0);
+    if (stage >= 4 && score < bar12) {
+        return finish('Stop', 'Score ' + score + ' at +12 is under the bar of ' + bar12);
+    }
+    if (stage == 3 && score < bar12 - 12) {
+        return finish('Stop', 'Score ' + score + ' at +9 is far behind pace (want about ' + (bar12 - 8) + ')');
+    }
+
+    // Worth continuing
+    var reason;
+    if (speedTracked) {
+        reason = 'Speed ' + spd.value + ' now, about ' + row.speedExp + ' expected at +15 (best ' + row.speedBest + ')';
+    } else if (stage >= 3) {
+        reason = 'Score on pace (' + score + ', bar ' + (stage >= 4 ? bar12 : bar12 - 8) + ')';
+    } else if (spd) {
+        reason = 'Has speed; roll and check again';
+    } else {
+        reason = 'Useful stat mix; roll and check again';
+    }
+    return finish('Upgrade', 'To +' + nextCheckpoint + ': ' + reason);
+}
+
+/* ---------------- UI ---------------- */
+
+function exists(name) {
+    return typeof global !== 'undefined' && typeof global[name] !== 'undefined';
+}
+
+function notify(kind, text) {
+    try {
+        if (typeof Notifier !== 'undefined') {
+            Notifier[kind](text);
+            return;
+        }
+    } catch (e) {}
+    console.warn('Upgrade advisor:', text);
+}
+
+function setIcon(name) {
+    try {
+        return '<img class="optimizerSetIcon" src=' + Assets.getSetAsset(name) + '></img>';
+    } catch (e) {
+        return name;
+    }
+}
+
+function gearIcon(name) {
+    try {
+        return '<img class="optimizerSetIcon" src=' + Assets.getGearAsset(name) + '></img>';
+    } catch (e) {
+        return name;
+    }
+}
+
+function verdictStyle(params) {
+    const colors = {
+        Upgrade: {backgroundColor: '#2f6b35', color: '#ffffff'},
+        Stop: {backgroundColor: '#7a2727', color: '#ffffff'},
+        Skip: {backgroundColor: '#555555', color: '#ffffff'}
+    };
+    return colors[params.value] || null;
+}
+
+function visibleRows() {
+    var filtered = rows;
+    if (settings.set) filtered = filtered.filter(r => r.set == settings.set);
+    if (settings.slot) filtered = filtered.filter(r => r.gear == settings.slot);
+    if (settings.show == 'active') filtered = filtered.filter(r => r.verdict != 'Skip');
+    if (settings.show == 'upgrade') filtered = filtered.filter(r => r.verdict == 'Upgrade');
+    if (settings.show == 'stop') filtered = filtered.filter(r => r.verdict == 'Stop');
+    return filtered.slice().sort((a, b) =>
+        (VERDICT_ORDER[a.verdict] - VERDICT_ORDER[b.verdict]) || (b.priority - a.priority));
+}
+
+function initGrid() {
+    ensurePanel();
+    const div = document.getElementById('advisor-grid');
+    if (!div || grid) return;
+
+    const options = {
+        defaultColDef: {width: 55, sortable: true, resizable: true},
+        columnDefs: [
+            {headerName: 'Verdict', field: 'verdict', width: 75, cellStyle: verdictStyle},
+            {headerName: 'Why', field: 'reason', width: 380, tooltipField: 'reason'},
+            {headerName: 'Set', field: 'set', width: 45, cellRenderer: p => setIcon(p.value)},
+            {headerName: 'Gear', field: 'gear', width: 45, cellRenderer: p => gearIcon(p.value)},
+            {headerName: 'Rank', field: 'rank', width: 60},
+            {headerName: 'Lvl', field: 'level', width: 45},
+            {headerName: '+', field: 'enhance', width: 40},
+            {headerName: 'Main', field: 'main', width: 95},
+            {headerName: 'Spd', field: 'speedNow', width: 45},
+            {headerName: 'Spd@15', field: 'speedExp', width: 60},
+            {headerName: 'Best', field: 'speedBest', width: 50},
+            {headerName: 'Score', field: 'score', width: 55},
+            {headerName: 'Exp@15', field: 'scoreExp', width: 60},
+            {headerName: 'Role', field: 'role', width: 85},
+            {headerName: 'Equipped', field: 'equipped', width: 110}
+        ],
+        rowData: [],
+        rowSelection: 'single',
+        suppressCellSelection: true,
+        onRowClicked: event => {
+            selectedId = event.data.id;
+            chosenType = null;
+            renderPanel();
+            showAnalysis(event.data.item);
+        }
+    };
+    grid = new Grid(div, options);
+}
+
+async function refresh() {
+    if (!exists('Api')) return;
+    initGrid();
+    if (!grid) return;
+
+    const response = await Api.getAllItems();
+    const items = (response && response.items) || [];
+    rows = items.map(item => analyze(item, settings)).filter(x => x);
+    ensureFilters();
+    fillFilters();
+    grid.gridOptions.api.setRowData(visibleRows());
+
+    const count = verdict => rows.filter(r => r.verdict == verdict).length;
+    const label = document.getElementById('advCount');
+    if (label) {
+        label.innerHTML = count('Upgrade') + ' upgrade, ' + count('Stop') + ' stop, ' + count('Skip') + ' skip' +
+            ((settings.set || settings.slot) ? ' (showing ' + visibleRows().length + ')' : '');
+    }
+    renderPanel();
+}
+
+function enhancingTab() {
+    if (exists('EnhancingTab')) return global.EnhancingTab;
+    try {
+        return require('./enhancingTab.js');
+    } catch (e) {
+        return null;
+    }
+}
+
+async function showAnalysis(item) {
+    const tab = enhancingTab();
+    if (!tab || !tab.redrawEnhanceGuide) return;
+    try {
+        await tab.redrawEnhanceGuide(JSON.parse(JSON.stringify(item)));
+        const preview = document.getElementById('enhanceTabPreview');
+        if (preview) preview.scrollIntoView({behavior: 'smooth', block: 'start'});
+    } catch (e) {
+        console.error('Upgrade advisor: could not draw analysis', e);
+    }
+}
+
+var selectedId = null;
+var chosenType = null;
+var lastSaved = null;
+
+function esc(text) {
+    return String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+// Puts an upgrade panel to the right of the list (built here, so app.html needs no change)
+function ensurePanel() {
+    if (document.getElementById('advPanel')) return;
+    const gridDiv = document.getElementById('advisor-grid');
+    if (!gridDiv) return;
+
+    const wrap = document.createElement('div');
+    wrap.style.cssText = 'display:flex; gap:12px; align-items:flex-start;';
+    gridDiv.parentNode.insertBefore(wrap, gridDiv);
+    wrap.appendChild(gridDiv);
+    gridDiv.style.flex = '1';
+    gridDiv.style.width = 'auto';
+    gridDiv.style.minWidth = '0';
+
+    const panel = document.createElement('div');
+    panel.id = 'advPanel';
+    panel.style.cssText = 'width:360px; min-height:320px; padding:10px; border:1px solid #666; border-radius:6px; color: var(--font-color); box-sizing:border-box;';
+    wrap.appendChild(panel);
+
+    // Old popup controls are no longer used
+    const oldButton = document.getElementById('advRecord');
+    if (oldButton) oldButton.style.display = 'none';
+    const advisor = document.getElementById('upgradeAdvisor');
+    if (advisor) {
+        for (var child of advisor.children) {
+            if (child.textContent && child.textContent.trim().startsWith('Click a row')) {
+                child.textContent = 'Click a piece in the list. Its upgrade panel opens on the right and its analysis below. After each +3 in game, record which substat went up.';
+            }
+        }
+    }
+}
+
+function nextCheckpoint(item) {
+    return Math.min(15, (Math.floor(item.enhance / 3) + 1) * 3);
+}
+
+function estimateMain(item, toEnhance) {
+    const oldMult = MAIN_MULT[item.enhance] || 1;
+    return Math.round(item.main.value / oldMult * (MAIN_MULT[toEnhance] || 1));
+}
+
+function buttonStyle(active) {
+    return 'margin:2px; padding:4px 8px; border-radius:4px; cursor:pointer; border:1px solid #888; ' +
+        (active ? 'background:#2f6b35; color:#fff;' : 'background:transparent; color: var(--font-color);');
+}
+
+function renderPanel() {
+    const panel = document.getElementById('advPanel');
+    if (!panel) return;
+
+    const row = rows.find(r => r.id == selectedId);
+    if (!row) {
+        if (lastSaved && lastSaved.id == selectedId && lastSaved.enhance >= 15) {
+            panel.innerHTML = '<p><b>Finished: this piece is now +15.</b></p>' +
+                '<p>It has left the list. Find it on the Gear tab.</p>' +
+                '<button id="advUndoPanel" style="' + buttonStyle(false) + '">Undo last record</button>';
+            document.getElementById('advUndoPanel').onclick = () => undoLast();
+        } else {
+            panel.innerHTML = '<p>Click a piece in the list to record its upgrades here.</p>';
+        }
+        return;
+    }
+
+    const item = row.item;
+    const next = nextCheckpoint(item);
+    const subs = item.substats || [];
+    const needsNew = item.rank == 'Heroic' && subs.length < 4 && next == 12;
+    const verdictColor = {Upgrade: '#2f6b35', Stop: '#7a2727', Skip: '#555555'}[row.verdict];
+
+    var h = '';
+    h += '<div><b>' + esc(item.rank + ' ' + item.gear) + '</b> &middot; ' + esc(item.set) +
+         ' &middot; Lv ' + item.level + ' &middot; <b>+' + item.enhance + '</b></div>';
+    h += '<div style="margin:6px 0; padding:5px 7px; border-radius:4px; color:#fff; background:' + verdictColor + '">' +
+         esc(row.verdict + ': ' + row.reason) + '</div>';
+
+    // Checkpoint buttons
+    h += '<div style="margin:8px 0">';
+    for (var c of [3, 6, 9, 12, 15]) {
+        const done = c <= item.enhance;
+        const isNext = c == next;
+        h += '<button disabled style="' + buttonStyle(isNext) + (done ? 'opacity:0.6;' : '') + (!done && !isNext ? 'opacity:0.35;' : '') + '">+' +
+             c + (done ? ' &#10003;' : '') + '</button>';
+    }
+    h += '</div>';
+
+    h += '<div style="margin:6px 0">Enhanced to <b>+' + next + '</b> in game? ';
+    if (needsNew) {
+        const subTypes = subs.map(x => x.type);
+        const newTypes = ALL_SUBS.filter(t => !subTypes.includes(t) && t != item.main.type);
+        h += 'It gained a new substat:</div>';
+        h += '<select id="advNewType">' + newTypes.map(t => '<option value="' + t + '">' + READABLE[t] + '</option>').join('') + '</select>';
+    } else {
+        h += 'Click the substat that went up:</div>';
+        for (var sub of subs) {
+            const info = rollInfo(item, sub.type);
+            const range = info ? ' title="Usual roll: up to ' + info.max + '"' : '';
+            h += '<button class="advSub" data-type="' + sub.type + '"' + range + ' style="' + buttonStyle(chosenType == sub.type) + '">' +
+                 esc(READABLE[sub.type] || sub.type) + ' ' + sub.value + '</button>';
+        }
+    }
+
+    h += '<div style="margin-top:8px">It went up by <input id="advValue" type="number" min="1" style="width:70px"></div>';
+    h += '<div style="margin-top:6px">Main stat (' + esc(READABLE[item.main.type] || item.main.type) + ') now ' +
+         '<input id="advMain" type="number" min="1" style="width:80px" value="' + estimateMain(item, next) + '">' +
+         '<div style="opacity:0.7; font-size:90%">Estimated; correct it if the game shows a different number.</div></div>';
+    h += '<div style="margin-top:10px">' +
+         '<button id="advSave" style="' + buttonStyle(true) + '">Save +' + next + '</button>' +
+         '<button id="advUndoPanel" style="' + buttonStyle(false) + '">Undo last record</button></div>';
+
+    panel.innerHTML = h;
+
+    for (var b of panel.querySelectorAll('.advSub')) {
+        b.onclick = (e) => {
+            chosenType = e.currentTarget.dataset.type;
+            for (var other of panel.querySelectorAll('.advSub')) {
+                other.style.cssText = buttonStyle(other.dataset.type == chosenType);
+            }
+        };
+    }
+    document.getElementById('advSave').onclick = () => saveStep(item, next, needsNew);
+    document.getElementById('advUndoPanel').onclick = () => undoLast();
+}
+
+async function saveStep(item, next, needsNew) {
+    var type = chosenType;
+    if (needsNew) {
+        type = document.getElementById('advNewType').value;
+    } else if (!type) {
+        notify('warn', 'Click the substat that went up first.');
+        return;
+    }
+    const value = parseFloat(document.getElementById('advValue').value);
+    if (!(value > 0)) {
+        notify('warn', 'Enter how much the substat went up.');
+        return;
+    }
+    const main = parseFloat(document.getElementById('advMain').value);
+    if (!(main > 0)) {
+        notify('warn', 'Enter the main stat value.');
+        return;
+    }
+    chosenType = null;
+    await saveUpgrade(item, {newEnhance: next, main: main, rolls: [{isNew: needsNew, type: type, value: value}]});
+}
+
+function applyUpgrade(item, upgrade) {
+    const edited = JSON.parse(JSON.stringify(item));
+    var newType = null;
+    for (var roll of upgrade.rolls) {
+        if (roll.isNew) {
+            newType = roll.type;
+            edited.substats.push({type: roll.type, value: roll.value, rolls: 1});
+            continue;
+        }
+        const type = roll.type == '__new__' ? newType : roll.type;
+        const sub = edited.substats.find(x => x.type == type);
+        if (!sub) continue;
+        sub.value = Math.round((sub.value + roll.value) * 100) / 100;
+        sub.rolls = (sub.rolls || 1) + 1;
+    }
+    edited.enhance = upgrade.newEnhance;
+    edited.main.value = upgrade.main;
+    delete edited.alreadyPredictedReforge;
+    return edited;
+}
+
+async function saveUpgrade(item, upgrade) {
+    try {
+        const edited = applyUpgrade(item, upgrade);
+        ItemAugmenter.augment([edited]);
+        await Api.editItems([edited]);
+        lastBackup = JSON.parse(JSON.stringify(item));
+        lastSaved = edited;
+        afterEdit(edited);
+        notify('success', 'Recorded upgrade to +' + upgrade.newEnhance);
+        await refresh();
+        selectRow(edited.id);
+        const fresh = rows.find(r => r.id == edited.id);
+        if (fresh) showAnalysis(fresh.item);
+    } catch (e) {
+        console.error('Upgrade advisor: save failed', e);
+        notify('error', 'Could not save the upgrade: ' + e);
+    }
+}
+
+async function undoLast() {
+    if (!lastBackup) {
+        notify('warn', 'Nothing to undo.');
+        return;
+    }
+    try {
+        await Api.editItems([lastBackup]);
+        afterEdit(lastBackup);
+        notify('success', 'Undid the last recorded upgrade');
+        selectedId = lastBackup.id;
+        lastBackup = null;
+        lastSaved = null;
+        await refresh();
+        selectRow(selectedId);
+    } catch (e) {
+        notify('error', 'Undo failed: ' + e);
+    }
+}
+
+function afterEdit(item) {
+    try {
+        if (exists('ItemsTab')) global.ItemsTab.redraw(item);
+    } catch (e) {}
+    try {
+        if (exists('Saves')) global.Saves.autoSave();
+    } catch (e) {}
+}
+
+function selectRow(id) {
+    if (!grid) return;
+    grid.gridOptions.api.forEachNode(node => {
+        if (node.data.id == id) {
+            node.setSelected(true, true);
+            grid.gridOptions.api.ensureNodeVisible(node);
+        }
+    });
+}
+
+function bindNumber(id, key) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.value = settings[key];
+    el.addEventListener('change', () => {
+        const v = parseFloat(el.value);
+        if (!isNaN(v)) {
+            settings[key] = v;
+            saveSettings();
+            refresh();
+        }
+    });
+}
+
+function readableSet(name) {
+    return String(name || '').replace(/Set$/, '');
+}
+
+function ensureFilters() {
+    const show = document.getElementById('advShow');
+    if (!show || document.getElementById('advSet')) return;
+
+    const setSelect = document.createElement('select');
+    setSelect.id = 'advSet';
+    const slotSelect = document.createElement('select');
+    slotSelect.id = 'advSlot';
+    show.parentNode.insertBefore(slotSelect, show.nextSibling);
+    show.parentNode.insertBefore(setSelect, show.nextSibling);
+
+    setSelect.addEventListener('change', () => {
+        settings.set = setSelect.value;
+        saveSettings();
+        if (grid) grid.gridOptions.api.setRowData(visibleRows());
+    });
+    slotSelect.addEventListener('change', () => {
+        settings.slot = slotSelect.value;
+        saveSettings();
+        if (grid) grid.gridOptions.api.setRowData(visibleRows());
+    });
+}
+
+// Fill the set list with the sets you actually own (below +15)
+function fillFilters() {
+    const setSelect = document.getElementById('advSet');
+    const slotSelect = document.getElementById('advSlot');
+    if (!setSelect || !slotSelect) return;
+
+    const sets = Array.from(new Set(rows.map(r => r.set).filter(x => x))).sort();
+    if (settings.set && !sets.includes(settings.set)) sets.push(settings.set);
+    setSelect.innerHTML = '<option value="">All sets</option>' +
+        sets.map(s => '<option value="' + s + '">' + esc(readableSet(s)) + '</option>').join('');
+    setSelect.value = settings.set || '';
+
+    const slots = ['Weapon', 'Helmet', 'Armor', 'Necklace', 'Ring', 'Boots'];
+    slotSelect.innerHTML = '<option value="">All slots</option>' +
+        slots.map(s => '<option value="' + s + '">' + s + '</option>').join('');
+    slotSelect.value = settings.slot || '';
+}
+
+function setup() {
+    if (!document.getElementById('upgradeAdvisor')) return;
+
+    bindNumber('advSpeedTarget', 'speedTarget');
+    bindNumber('advScoreAt12', 'scoreAt12');
+    bindNumber('advRoleAllowance', 'roleAllowance');
+
+    const allSets = document.getElementById('advSpeedAllSets');
+    allSets.checked = !!settings.speedCheckAllSets;
+    allSets.addEventListener('change', () => {
+        settings.speedCheckAllSets = allSets.checked;
+        saveSettings();
+        refresh();
+    });
+
+    const show = document.getElementById('advShow');
+    show.value = settings.show;
+    show.addEventListener('change', () => {
+        settings.show = show.value;
+        saveSettings();
+        if (grid) grid.gridOptions.api.setRowData(visibleRows());
+    });
+
+    ensureFilters();
+
+    document.getElementById('advRefresh').addEventListener('click', () => refresh());
+    document.getElementById('advUndo').addEventListener('click', () => undoLast());
+
+    const onShow = () => setTimeout(() => refresh(), 50);
+    const label = document.getElementById('tab5label');
+    if (label) label.addEventListener('click', onShow);
+    const radio = document.getElementById('tab5');
+    if (radio) radio.addEventListener('change', onShow);
+}
+
+if (typeof document !== 'undefined') {
+    if (document.readyState == 'loading') {
+        document.addEventListener('DOMContentLoaded', setup);
+    } else {
+        setup();
+    }
+}
+
+module.exports = {
+    analyze: analyze,
+    applyUpgrade: applyUpgrade,
+    refresh: refresh,
+    DEFAULTS: DEFAULTS
+};
