@@ -434,11 +434,6 @@ function nextCheckpoint(item) {
     return Math.min(15, (Math.floor(item.enhance / 3) + 1) * 3);
 }
 
-function estimateMain(item, toEnhance) {
-    const oldMult = MAIN_MULT[item.enhance] || 1;
-    return Math.round(item.main.value / oldMult * (MAIN_MULT[toEnhance] || 1));
-}
-
 function buttonStyle(active) {
     return 'margin:2px; padding:4px 8px; border-radius:4px; cursor:pointer; border:1px solid #888; ' +
         (active ? 'background:#2f6b35; color:#fff;' : 'background:transparent; color: var(--font-color);');
@@ -500,9 +495,8 @@ function renderPanel() {
     }
 
     h += '<div style="margin-top:8px">It went up by <input id="advValue" type="number" min="1" style="width:70px"></div>';
-    h += '<div style="margin-top:6px">Main stat (' + esc(READABLE[item.main.type] || item.main.type) + ') now ' +
-         '<input id="advMain" type="number" min="1" style="width:80px" value="' + estimateMain(item, next) + '">' +
-         '<div style="opacity:0.7; font-size:90%">Estimated; correct it if the game shows a different number.</div></div>';
+    h += '<div style="margin-top:6px; opacity:0.7; font-size:90%">Main stat stays at ' + item.main.value +
+         ' (the app always shows main stats at their +15 value).</div>';
     h += '<div style="margin-top:10px">' +
          '<button id="advSave" style="' + buttonStyle(true) + '">Save +' + next + '</button>' +
          '<button id="advUndoPanel" style="' + buttonStyle(false) + '">Undo last record</button></div>';
@@ -534,11 +528,7 @@ async function saveStep(item, next, needsNew) {
         notify('warn', 'Enter how much the substat went up.');
         return;
     }
-    const main = parseFloat(document.getElementById('advMain').value);
-    if (!(main > 0)) {
-        notify('warn', 'Enter the main stat value.');
-        return;
-    }
+    const main = item.main.value;   // already the +15 value; enhancing does not change it in the app
     chosenType = null;
     await saveUpgrade(item, {newEnhance: next, main: main, rolls: [{isNew: needsNew, type: type, value: value}]});
 }
@@ -571,7 +561,7 @@ async function saveUpgrade(item, upgrade) {
         await Api.editItems([edited]);
         lastBackup = JSON.parse(JSON.stringify(item));
         lastSaved = edited;
-        afterEdit(edited);
+        await afterEdit(edited);
         notify('success', 'Recorded upgrade to +' + upgrade.newEnhance);
         await refresh();
         selectRow(edited.id);
@@ -590,7 +580,7 @@ async function undoLast() {
     }
     try {
         await Api.editItems([lastBackup]);
-        afterEdit(lastBackup);
+        await afterEdit(lastBackup);
         notify('success', 'Undid the last recorded upgrade');
         selectedId = lastBackup.id;
         lastBackup = null;
@@ -602,10 +592,24 @@ async function undoLast() {
     }
 }
 
-function afterEdit(item) {
+async function afterEdit(item) {
     try {
         if (exists('ItemsTab')) global.ItemsTab.redraw(item);
     } catch (e) {}
+
+    // Guard: never autosave while the backend holds no heroes, or the save file
+    // would lose the hero list (this happened once when hero loading failed).
+    try {
+        const response = await Api.getAllHeroes();
+        const heroes = (response && response.heroes) || [];
+        if (heroes.length == 0) {
+            notify('error', 'Not saved to file: the app has no heroes loaded right now. Restart the app before recording more upgrades.');
+            return;
+        }
+    } catch (e) {
+        notify('error', 'Not saved to file: could not check the hero list. Restart the app before recording more upgrades.');
+        return;
+    }
     try {
         if (exists('Saves')) global.Saves.autoSave();
     } catch (e) {}
