@@ -39,29 +39,40 @@ const WEIGHTS = {
     Speed: 8 / 4
 };
 
-// In-game Equipment Score weights, worked out from in-game screenshots:
-// every % stat counts 1, speed 4, flat defense about 0.34, flat attack about 0.11,
-// flat health about 0.036.
+// In-game Equipment Score.
+// Worked out from 19 in-game examples (levels 85, 88 and 90, Heroic and
+// Otherworldly, +0 to +15); every one matches within 1 point:
+//   substats: % stats x1, speed x2, crit chance x1.6, crit damage x8/7,
+//             flat attack x0.11, flat defense x0.10, flat health x0.02
+//   main stat: 5 points at +0, times the enhance multiplier (25 at +15)
 const GAME_WEIGHTS = {
     AttackPercent: 1,
     DefensePercent: 1,
     HealthPercent: 1,
     EffectivenessPercent: 1,
     EffectResistancePercent: 1,
-    CriticalHitChancePercent: 1,
-    CriticalHitDamagePercent: 1,
-    Speed: 4,
-    Defense: 0.34,
+    Speed: 2,
+    CriticalHitChancePercent: 1.6,
+    CriticalHitDamagePercent: 8 / 7,
     Attack: 0.11,
-    Health: 0.036
+    Defense: 0.10,
+    Health: 0.02
 };
 
-function gameScore(item) {
+function mainStatPoints(enhance) {
+    return 5 * (MAIN_MULT[Math.max(0, Math.min(15, enhance || 0))] || 1);
+}
+
+function substatPoints(item) {
     var total = 0;
     for (var sub of (item.substats || [])) {
         total += (sub.value || 0) * (GAME_WEIGHTS[sub.type] || 0);
     }
-    return Math.round(total);
+    return total;
+}
+
+function gameScore(item) {
+    return Math.round(substatPoints(item) + mainStatPoints(item.enhance));
 }
 
 // Average and maximum value of one upgrade roll, from the app's own roll tables
@@ -233,7 +244,8 @@ function analyze(item, s) {
     avgGain = avgGain / nSubs;
     avgGameGain = avgGameGain / nSubs;
     row.scoreExp = Math.round(score + existingRollsLeft * avgGain + (heroicNewSubPending ? 6 : 0));
-    row.gameExp = Math.round(row.game + existingRollsLeft * avgGameGain + (heroicNewSubPending ? 6 : 0));
+    row.gameExp = Math.round(substatPoints(item) + existingRollsLeft * avgGameGain +
+        (heroicNewSubPending ? 6 : 0) + mainStatPoints(15));
     row.priority = row.gameExp;
 
     // Stat mixes no hero uses
@@ -273,10 +285,10 @@ function analyze(item, s) {
     const game = row.game;
     const bar12 = s.gameScoreAt12 - (DEFENSIVE_ROLES.includes(role) ? s.roleAllowance : 0);
     if (stage >= 4 && game < bar12) {
-        return finish('Stop', 'Game score ' + game + ' at +12 is under the bar of ' + bar12);
+        return finish('Stop', 'Score ' + game + ' at +12 is under the bar of ' + bar12);
     }
     if (stage == 3 && game < bar12 - 12) {
-        return finish('Stop', 'Game score ' + game + ' at +9 is far behind pace (want about ' + (bar12 - 8) + ')');
+        return finish('Stop', 'Score ' + game + ' at +9 is far behind pace (want about ' + (bar12 - 8) + ')');
     }
 
     // Worth continuing
@@ -284,7 +296,7 @@ function analyze(item, s) {
     if (speedTracked) {
         reason = 'Speed ' + spd.value + ' now, about ' + row.speedExp + ' expected at +15 (best ' + row.speedBest + ')';
     } else if (stage >= 3) {
-        reason = 'Game score on pace (' + game + ', bar ' + (stage >= 4 ? bar12 : bar12 - 8) + ')';
+        reason = 'Score on pace (' + game + ', bar ' + (stage >= 4 ? bar12 : bar12 - 8) + ')';
     } else if (spd) {
         reason = 'Has speed; roll and check again';
     } else {
@@ -364,9 +376,8 @@ function initGrid() {
             {headerName: 'Spd', field: 'speedNow', width: 45},
             {headerName: 'Spd@15', field: 'speedExp', width: 60},
             {headerName: 'Best', field: 'speedBest', width: 50},
-            {headerName: 'Game', field: 'game', width: 55, headerTooltip: 'Estimated in-game Equipment Score'},
-            {headerName: 'Game@15', field: 'gameExp', width: 65, headerTooltip: 'Expected in-game score at +15'},
-            {headerName: 'App score', field: 'score', width: 70},
+            {headerName: 'Score', field: 'game', width: 55, headerTooltip: 'In-game Equipment Score'},
+            {headerName: 'Score@15', field: 'gameExp', width: 70, headerTooltip: 'Expected in-game Equipment Score at +15'},
             {headerName: 'Role', field: 'role', width: 85},
             {headerName: 'Equipped', field: 'equipped', width: 110}
         ],
@@ -727,7 +738,7 @@ function setup() {
     const scoreInput = document.getElementById('advScoreAt12');
     if (scoreInput && scoreInput.parentNode && scoreInput.parentNode.firstChild &&
         scoreInput.parentNode.firstChild.nodeType == 3) {
-        scoreInput.parentNode.firstChild.textContent = 'Game score at +12 ';
+        scoreInput.parentNode.firstChild.textContent = 'Score at +12 ';
     }
     bindNumber('advRoleAllowance', 'roleAllowance');
 
