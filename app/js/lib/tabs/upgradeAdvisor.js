@@ -109,9 +109,69 @@ const READABLE = {
     EffectivenessPercent: 'Effectiveness', EffectResistancePercent: 'Effect Resist'
 };
 
-// Order of GearRating's archetypes: DPS, Speed, Debuff, Res Support, Tank, Bruiser, Atk DPS, Nuke
-const ROLE_NAMES = ['DPS', 'Speed', 'Debuff', 'Res Support', 'Tank', 'Bruiser', 'Atk DPS', 'Nuke'];
-const DEFENSIVE_ROLES = [3, 4, 5];
+// Which stats each type of hero uses: 1 = core stat, 0.5 = useful, missing = unused.
+// Used to judge whether a piece's stats make sense together. Deliberately generous:
+// a piece only counts as a poor mix when no hero type can use most of its stats.
+const ARCHETYPES = [
+    {name: 'DPS', stats: {AttackPercent: 1, CriticalHitChancePercent: 1, CriticalHitDamagePercent: 1, Speed: 1, Attack: 0.5, HealthPercent: 0.5}},
+    {name: 'Atk DPS', stats: {AttackPercent: 1, Speed: 1, EffectivenessPercent: 0.5, EffectResistancePercent: 0.5,
+        HealthPercent: 0.5, Attack: 0.5}},   // attack scalers without crit (e.g. Arunka, Aki, Beehoo)
+    {name: 'Debuff DPS', stats: {AttackPercent: 1, CriticalHitChancePercent: 1, CriticalHitDamagePercent: 1, EffectivenessPercent: 1, Speed: 1, Attack: 0.5}},
+    {name: 'Bruiser', stats: {HealthPercent: 1, DefensePercent: 1, CriticalHitChancePercent: 1, CriticalHitDamagePercent: 1, Speed: 1,
+        AttackPercent: 0.5, EffectResistancePercent: 0.5, Health: 0.5, Defense: 0.5}},
+    {name: 'Counter / res bruiser', stats: {AttackPercent: 1, HealthPercent: 1, EffectResistancePercent: 1, DefensePercent: 0.5,
+        CriticalHitChancePercent: 0.5, CriticalHitDamagePercent: 0.5, Speed: 0.5, Health: 0.5}},
+    {name: 'Tank', stats: {HealthPercent: 1, DefensePercent: 1, EffectResistancePercent: 1, Speed: 1, Health: 0.5, Defense: 0.5}},
+    {name: 'Support', stats: {HealthPercent: 1, DefensePercent: 1, Speed: 1, EffectResistancePercent: 1, EffectivenessPercent: 0.5,
+        Health: 0.5, Defense: 0.5}},
+    {name: 'Debuffer', stats: {EffectivenessPercent: 1, Speed: 1, HealthPercent: 1, DefensePercent: 0.5, EffectResistancePercent: 0.5,
+        AttackPercent: 0.5, Health: 0.5}}
+];
+const DEFENSIVE_ARCHETYPES = ['Bruiser', 'Counter / res bruiser', 'Tank', 'Support'];
+
+// Which hero types usually wear each set, measured from Fribbels Hero Library builds
+// of 122 heroes: each hero was typed by its typical final stats, and a type is listed
+// when it makes up at least ~5% of a set's use. Only a tendency: a mismatch adds a
+// note, never a Stop.
+// Not listed (worn by almost every type, or too few users to judge):
+//   Speed, Immunity, Counter (7 types), Rage, Revenge, Injury, Unity, Riposte,
+//   Reversal, Warfare, Weakening, Fervor.
+const SET_ARCHETYPES = {
+    AttackSet: ['DPS', 'Atk DPS', 'Debuff DPS'],
+    TorrentSet: ['DPS', 'Atk DPS', 'Debuff DPS'],                                  // DPS 84%
+    PenetrationSet: ['DPS', 'Bruiser', 'Atk DPS', 'Debuff DPS'],                   // DPS 62%, Bruiser 17%, Atk DPS 15%
+    CriticalSet: ['DPS', 'Bruiser', 'Debuffer', 'Debuff DPS'],                     // DPS 71%, Bruiser 12%
+    DestructionSet: ['DPS', 'Bruiser', 'Atk DPS', 'Debuff DPS'],                   // DPS 62%, Bruiser 26%
+    LifestealSet: ['DPS', 'Counter / res bruiser', 'Bruiser', 'Atk DPS'],
+    HitSet: ['Debuffer', 'Atk DPS', 'Debuff DPS', 'DPS'],                          // Debuffer 67%
+    ResistSet: ['Support', 'Debuffer', 'Tank', 'Counter / res bruiser'],           // Support 37%, Debuffer 31%, Tank 18%
+    HealthSet: ['Tank', 'Support', 'Bruiser', 'Debuffer'],                         // Tank 47%
+    DefenseSet: ['Tank', 'Debuffer', 'Support', 'Counter / res bruiser'],          // Tank 73%
+    ProtectionSet: ['Tank', 'Support', 'Debuffer', 'Bruiser'],                     // Tank 46%
+    PursuitSet: ['Debuffer', 'Tank', 'Support', 'Counter / res bruiser', 'DPS']    // Debuffer 39%, Tank 26%
+};
+
+
+// Fit of a piece to its best hero type, 0..1. On necklace, ring and boots the
+// main stat is chosen too and counts double; weapon/helmet/armor mains are always
+// flat and are ignored.
+function statFit(item, allowed) {
+    const parts = (item.substats || []).map(x => ({type: x.type, weight: 1}));
+    if (['Necklace', 'Ring', 'Boots'].includes(item.gear) && item.main && item.main.type) {
+        parts.push({type: item.main.type, weight: 2});
+    }
+    const total = parts.reduce((a, p) => a + p.weight, 0) || 1;
+    var best = {name: '', fit: 0, useful: 0, count: parts.length};
+    for (var a of ARCHETYPES) {
+        if (allowed && !allowed.includes(a.name)) continue;
+        const got = parts.reduce((sum, p) => sum + (a.stats[p.type] || 0) * p.weight, 0);
+        const fit = got / total;
+        if (fit > best.fit) {
+            best = {name: a.name, fit: fit, useful: parts.filter(p => a.stats[p.type] == 1).length, count: parts.length};
+        }
+    }
+    return best;
+}
 
 // Main stat multiplier by enhance level (+0 .. +15)
 const MAIN_MULT = [1, 1.2, 1.4, 1.6, 1.8, 2, 2.2, 2.4, 2.6, 2.8, 3, 3.3, 3.6, 3.9, 4.25, 5];
@@ -146,28 +206,6 @@ function rollInfo(item, type) {
     return PLAIN.includes(type) ? table.Plain : table[type];
 }
 
-function bestRoleIndex(item) {
-    if (typeof GearRating === 'undefined' || !item.augmentedStats) return -1;
-    const warn = console.warn;
-    console.warn = () => {};
-    try {
-        const ratings = GearRating.rate(item);
-        var best = -1;
-        var bestScore = -1;
-        ratings.forEach((r, i) => {
-            if (r.score > bestScore) {
-                bestScore = r.score;
-                best = i;
-            }
-        });
-        return best;
-    } catch (e) {
-        return -1;
-    } finally {
-        console.warn = warn;
-    }
-}
-
 /*
     Returns null for finished (+15) gear, otherwise a row for the grid.
 */
@@ -183,7 +221,13 @@ function analyze(item, s) {
     const heroicNewSubPending = item.rank == 'Heroic' && subs.length < 4 && item.enhance < 12;
     const existingRollsLeft = Math.max(0, rollsLeft - (heroicNewSubPending ? 1 : 0));
     const score = Math.round(item.reforgedWss || item.wss || 0);
-    const role = bestRoleIndex(item);
+    const anyFit = statFit(item);
+    const setTypes = SET_ARCHETYPES[item.set];
+    const setFit = setTypes ? statFit(item, setTypes) : anyFit;
+    // Use the set's hero types when the stats suit one of them; otherwise fall
+    // back to whichever type the stats suit, and say the set does not match.
+    const setMismatch = setTypes && setFit.fit < 0.6 && anyFit.fit >= 0.6;
+    const fit = setMismatch ? anyFit : (setFit.fit >= 0.6 ? setFit : anyFit);
 
     const row = {
         id: item.id,
@@ -194,7 +238,7 @@ function analyze(item, s) {
         level: item.level,
         enhance: item.enhance,
         main: READABLE[item.main && item.main.type] || (item.main && item.main.type) || '',
-        role: role >= 0 ? ROLE_NAMES[role] : '',
+        role: fit.name,
         score: score,
         game: gameScore(item),
         gameExp: '',
@@ -248,17 +292,17 @@ function analyze(item, s) {
         (heroicNewSubPending ? 6 : 0) + mainStatPoints(15));
     row.priority = row.gameExp;
 
-    // Stat mixes no hero uses
-    const eff = has('EffectivenessPercent');
-    const res = has('EffectResistancePercent');
-    const flat = types.some(t => FLAT.includes(t));
-    const crit = has('CriticalHitChancePercent') || has('CriticalHitDamagePercent');
-    var badMix = '';
-    if (eff && res) badMix = 'Effectiveness + Effect Resist';
-    else if (eff && flat) badMix = 'Effectiveness + flat stats';
-    else if ((eff || res) && crit) badMix = (eff ? 'Effectiveness' : 'Effect Resist') + ' + crit';
-    if (badMix) {
-        return finish(item.enhance < 3 ? 'Skip' : 'Stop', 'Stat mix no hero really uses (' + badMix + ')');
+    // Stats that no hero type can mostly use
+    if (fit.fit < 0.6) {
+        return finish(item.enhance < 3 ? 'Skip' : 'Stop',
+            'Poor stat mix: even the best fit (' + fit.name + ') has only ' + fit.useful + ' of its ' + fit.count + ' stats as core stats');
+    }
+    var niche = '';
+    if (setMismatch) {
+        niche = 'Set mismatch: stats suit ' + fit.name + ', but ' + String(item.set).replace(/Set$/, '') +
+            ' set is usually worn by ' + setTypes.join(' / ') + '. ';
+    } else if (fit.fit < 0.8) {
+        niche = 'Niche mix (best fit ' + fit.name + '). ';
     }
 
     // Upgrades wasted on flat stats
@@ -283,7 +327,7 @@ function analyze(item, s) {
 
     // Game score pace at +9 and +12
     const game = row.game;
-    const bar12 = s.gameScoreAt12 - (DEFENSIVE_ROLES.includes(role) ? s.roleAllowance : 0);
+    const bar12 = s.gameScoreAt12 - (DEFENSIVE_ARCHETYPES.includes(fit.name) ? s.roleAllowance : 0);
     if (stage >= 4 && game < bar12) {
         return finish('Stop', 'Score ' + game + ' at +12 is under the bar of ' + bar12);
     }
@@ -302,7 +346,7 @@ function analyze(item, s) {
     } else {
         reason = 'Useful stat mix; roll and check again';
     }
-    return finish('Upgrade', 'To +' + nextCheckpoint + ': ' + reason);
+    return finish('Upgrade', 'To +' + nextCheckpoint + ': ' + niche + reason);
 }
 
 /* ---------------- UI ---------------- */
