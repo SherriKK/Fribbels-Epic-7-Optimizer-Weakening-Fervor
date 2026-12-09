@@ -75,6 +75,33 @@ function gameScore(item) {
     return Math.round(substatPoints(item) + mainStatPoints(item.enhance));
 }
 
+// Reforging (level 85 at +15 -> level 90) adds to each substat by how many times it
+// rolled. Same tables as the app's reforge.js.
+const REFORGE_PLAIN = [0, 1, 3, 4, 5, 7, 8];
+const REFORGE_CRIT_DMG = [0, 1, 2, 3, 4, 6, 7];
+const REFORGE_SPEED = [0, 0, 1, 2, 3, 4, 4];
+
+function canReforge(item) {
+    return item.level == 85;
+}
+
+// Bonus for a substat that ends with `rolls` rolls (fractional rolls are blended)
+function reforgeBonus(type, rolls) {
+    const lerp = (table) => {
+        const r = Math.max(0, Math.min(6, rolls));
+        const lo = Math.floor(r), hi = Math.min(6, lo + 1);
+        return table[lo] + (table[hi] - table[lo]) * (r - lo);
+    };
+    if (PLAIN.includes(type)) return lerp(REFORGE_PLAIN);
+    if (type == 'CriticalHitChancePercent') return rolls;
+    if (type == 'CriticalHitDamagePercent') return lerp(REFORGE_CRIT_DMG);
+    if (type == 'Speed') return lerp(REFORGE_SPEED);
+    if (type == 'Attack') return 11 * rolls;
+    if (type == 'Defense') return 9 * rolls;
+    if (type == 'Health') return 56 * rolls;
+    return 0;
+}
+
 // Average and maximum value of one upgrade roll, from the app's own roll tables
 const ROLLS = {
     85: {
@@ -267,10 +294,16 @@ function analyze(item, s) {
     const tableSpeed = rollTable(item).Speed;
     const spd = subs.find(x => x.type == 'Speed');
     const nSubs = Math.max(subs.length, 1);
+    const reforge = canReforge(item);
     if (spd) {
+        const rollsNow = spd.rolls || 1;
+        const expRolls = rollsNow + existingRollsLeft / nSubs;
+        const bestRolls = rollsNow + existingRollsLeft;
         row.speedNow = spd.value;
-        row.speedExp = Math.round(spd.value + existingRollsLeft * tableSpeed.avg / nSubs);
-        row.speedBest = spd.value + existingRollsLeft * tableSpeed.max;
+        row.speedExp = Math.round(spd.value + existingRollsLeft * tableSpeed.avg / nSubs +
+            (reforge ? reforgeBonus('Speed', expRolls) : 0));
+        row.speedBest = Math.round(spd.value + existingRollsLeft * tableSpeed.max +
+            (reforge ? reforgeBonus('Speed', bestRolls) : 0));
     } else if (heroicNewSubPending) {
         row.speedNow = 0;
         row.speedBest = tableSpeed.max * (rollsLeft >= 2 ? 2 : 1);
@@ -288,8 +321,15 @@ function analyze(item, s) {
     avgGain = avgGain / nSubs;
     avgGameGain = avgGameGain / nSubs;
     row.scoreExp = Math.round(score + existingRollsLeft * avgGain + (heroicNewSubPending ? 6 : 0));
+    var reforgePoints = 0;
+    if (reforge) {
+        for (var sub of subs) {
+            const expRolls = (sub.rolls || 1) + existingRollsLeft / nSubs;
+            reforgePoints += reforgeBonus(sub.type, expRolls) * (GAME_WEIGHTS[sub.type] || 0);
+        }
+    }
     row.gameExp = Math.round(substatPoints(item) + existingRollsLeft * avgGameGain +
-        (heroicNewSubPending ? 6 : 0) + mainStatPoints(15));
+        (heroicNewSubPending ? 6 : 0) + mainStatPoints(15) + reforgePoints);
     row.priority = row.gameExp;
 
     // Stats that no hero type can mostly use
@@ -418,10 +458,10 @@ function initGrid() {
             {headerName: '+', field: 'enhance', width: 40},
             {headerName: 'Main', field: 'main', width: 95},
             {headerName: 'Spd', field: 'speedNow', width: 45},
-            {headerName: 'Spd@15', field: 'speedExp', width: 60},
-            {headerName: 'Best', field: 'speedBest', width: 50},
+            {headerName: 'Spd@15', field: 'speedExp', width: 60, headerTooltip: 'Expected speed at +15 (after reforge for level 85 gear)'},
+            {headerName: 'Best', field: 'speedBest', width: 50, headerTooltip: 'Best possible speed at +15 (after reforge for level 85 gear)'},
             {headerName: 'Score', field: 'game', width: 55, headerTooltip: 'In-game Equipment Score'},
-            {headerName: 'Score@15', field: 'gameExp', width: 70, headerTooltip: 'Expected in-game Equipment Score at +15'},
+            {headerName: 'Score@15', field: 'gameExp', width: 70, headerTooltip: 'Expected in-game Equipment Score at +15 (after reforge for level 85 gear)'},
             {headerName: 'Role', field: 'role', width: 85},
             {headerName: 'Equipped', field: 'equipped', width: 110}
         ],
