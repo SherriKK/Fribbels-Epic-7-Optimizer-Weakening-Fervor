@@ -203,6 +203,11 @@ function statFit(item, allowed) {
 }
 
 // Main stat multiplier by enhance level (+0 .. +15)
+// Level 88+ pieces roll higher (5-9% instead of 4-8%, crit dmg up to 8, crit chance up to 6), so at +12
+// they score about 8 points more than level 85 pieces of the same quality (simulated with the app's own
+// roll odds: top 10% 70 vs 77, top 5% 71 vs 79, top 1% 74 vs 82). The +12 bar is set for level 85.
+const LEVEL88_EXTRA = 8;
+
 const MAIN_MULT = [1, 1.2, 1.4, 1.6, 1.8, 2, 2.2, 2.4, 2.6, 2.8, 3, 3.3, 3.6, 3.9, 4.25, 5];
 
 const VERDICT_ORDER = {Upgrade: 0, Stop: 1, Skip: 2};
@@ -393,13 +398,19 @@ function analyze(item, s, stars) {
     // Game score pace at +9 and +12
     const game = row.game;
     const starAllowance = suitsStars.length ? (Number(s.starAllowance) || 0) : 0;
-    const bar12 = s.gameScoreAt12 - (DEFENSIVE_ARCHETYPES.includes(fit.name) ? s.roleAllowance : 0) - starAllowance;
-    const starNote = starAllowance ? ' (star allowance -' + starAllowance + ')' : '';
+    const roleAllowance = DEFENSIVE_ARCHETYPES.includes(fit.name) ? (Number(s.roleAllowance) || 0) : 0;
+    const levelExtra = item.level >= 88 ? LEVEL88_EXTRA : 0;
+    const bar12 = s.gameScoreAt12 + levelExtra - roleAllowance - starAllowance;
+    const barParts = [];
+    if (levelExtra) barParts.push('level 88 +' + levelExtra);
+    if (roleAllowance) barParts.push('tank/bruiser -' + roleAllowance);
+    if (starAllowance) barParts.push('star -' + starAllowance);
+    const starNote = barParts.length ? ' (' + barParts.join(', ') + ')' : '';
     if (stage >= 4 && game < bar12) {
         return finish('Stop', 'Score ' + game + ' at +12 is under the bar of ' + bar12 + starNote);
     }
     if (stage == 3 && game < bar12 - 12) {
-        return finish('Stop', 'Score ' + game + ' at +9 is far behind pace (want about ' + (bar12 - 8) + ')');
+        return finish('Stop', 'Score ' + game + ' at +9 is far behind pace (want about ' + (bar12 - 8) + ')' + starNote);
     }
 
     // Worth continuing
@@ -925,8 +936,10 @@ function setup() {
     const scoreInput = document.getElementById('advScoreAt12');
     if (scoreInput && scoreInput.parentNode && scoreInput.parentNode.firstChild &&
         scoreInput.parentNode.firstChild.nodeType == 3) {
-        scoreInput.parentNode.firstChild.textContent = 'Score at +12 ';
+        scoreInput.parentNode.firstChild.textContent = 'Score at +12 (lv85) ';
     }
+    if (scoreInput) scoreInput.title = 'In-game score a level 85 piece needs at +12. Level 88+ pieces automatically need ' +
+        LEVEL88_EXTRA + ' more, because they roll higher.';
     bindNumber('advRoleAllowance', 'roleAllowance');
     addStarAllowanceInput();
 

@@ -245,7 +245,7 @@ module.exports = {
 
                 const parsedData = JSON.parse(data);
                 console.log("PARSEDDATA", parsedData);
-                const items = parsedData.items;
+                const items = uniqueByIngameId(parsedData.items);
                 const heroes = parsedData.heroes;
 
                 console.log("ITEMS", items);
@@ -285,7 +285,7 @@ module.exports = {
 
                 const parsedData = JSON.parse(data);
                 console.log("PARSEDDATA", parsedData);
-                const items = parsedData.items;
+                const items = uniqueByIngameId(parsedData.items);
                 const heroes = parsedData.heroes;
 
                 console.log("ITEMS", items);
@@ -332,7 +332,7 @@ module.exports = {
 
                 const parsedData = JSON.parse(data);
                 console.log("PARSEDDATA", parsedData);
-                const items = parsedData.items;
+                const items = uniqueByIngameId(parsedData.items);
                 const heroes = parsedData.heroes;
 
                 console.log("ITEMS", items);
@@ -379,7 +379,7 @@ module.exports = {
 
                 const parsedData = JSON.parse(data);
                 console.log("PARSEDDATA", parsedData);
-                const items = parsedData.items;
+                const items = uniqueByIngameId(parsedData.items);
                 const heroes = parsedData.heroes || [];
                 const filteredHeroes = []
 
@@ -480,4 +480,21 @@ module.exports = {
             }
         })
     }
+}
+
+// Scans sometimes list the same item twice. Keep the first copy of each in-game item id,
+// so imports never create duplicate entries. Items without an in-game id are kept as they are.
+function uniqueByIngameId(items) {
+    if (!Array.isArray(items)) return items;
+    const seen = new Set();
+    const unique = items.filter(item => {
+        if (!item || item.ingameId === undefined || item.ingameId === null || item.ingameId === '') return true;
+        if (seen.has(item.ingameId)) return false;
+        seen.add(item.ingameId);
+        return true;
+    });
+    if (unique.length < items.length) {
+        console.warn("Importer: skipped " + (items.length - unique.length) + " repeated items from the scan file");
+    }
+    return unique;
 }
