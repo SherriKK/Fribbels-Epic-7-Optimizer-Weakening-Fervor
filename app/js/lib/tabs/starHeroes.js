@@ -244,7 +244,7 @@ function mainNotes(equipment, w) {
 function report(hero, lib, tier) {
     const equipment = hero.equipment || {};
     const equipped = SLOTS.filter(s => equipment[s]).length;
-    const out = {name: hero.name, equipped: equipped, rows: [], notes: [], warnings: [], slots: [], progress: null};
+    const out = {name: hero.name, heroId: hero.id, equipped: equipped, rows: [], notes: [], warnings: [], slots: [], progress: null};
     if (!lib) {
         out.warnings.push('No hero library data for this hero.');
         return out;
@@ -411,6 +411,52 @@ function ensureSection() {
 }
 
 var heroesCache = [];
+var lastReports = {};
+
+// Optimizer minimum boxes for each stat
+const OPTIMIZER_MIN = {atk: 'inputMinAtkLimit', hp: 'inputMinHpLimit', def: 'inputMinDefLimit', spd: 'inputMinSpdLimit',
+    cr: 'inputMinCrLimit', cd: 'inputMinCdLimit', eff: 'inputMinEffLimit', res: 'inputMinResLimit'};
+
+// Puts the card's targets into the Optimizer's minimum stat boxes (only stats this hero's players invest in;
+// the other stat minimums are cleared). Sets, maximums and everything else are left alone.
+function fillOptimizer(name) {
+    const r = lastReports[name];
+    if (!r || !r.rows.length) return;
+
+    const selector = document.getElementById('inputHeroAdd');
+    if (!selector || !document.getElementById(OPTIMIZER_MIN.spd)) {
+        alertUser('Could not find the Optimizer tab.');
+        return;
+    }
+    const selected = heroesCache.find(h => h.id == selector.value);
+    if (!selected || selected.name != name) {
+        alertUser('In the Optimizer tab, select ' + heroLabel(name) + ' first, then click this button again. ' +
+            '(Selecting a hero there loads its saved filters, which would replace these numbers.)');
+        return;
+    }
+
+    for (var stat of STATS) {
+        const el = document.getElementById(OPTIMIZER_MIN[stat]);
+        if (!el) continue;
+        const row = r.rows.find(x => x.stat == stat);
+        el.value = row ? String(Math.round(row.target)) : '';
+        el.dispatchEvent(new Event('change', {bubbles: true}));
+    }
+
+    const tierSelect = document.getElementById('starHeroTier');
+    const tierName = tierSelect && tierSelect.selectedIndex >= 0 ? tierSelect.options[tierSelect.selectedIndex].text : '';
+    try {
+        if (typeof $ !== 'undefined') $('#tab1').trigger('click');
+        else document.getElementById('tab1').click();
+    } catch (e) {}
+    const message = 'Filled optimizer minimums for ' + heroLabel(name) + ' (' + tierName + '). Press Start. ' +
+        'If nothing is found, try Median, or lower one stat.';
+    try {
+        if (exists('Notifier') && global.Notifier.success) return global.Notifier.success(message);
+    } catch (e) {}
+    const status = document.getElementById('starHeroStatus');
+    if (status) status.textContent = message;
+}
 
 function fillPicker() {
     const pick = document.getElementById('starHeroPick');
@@ -485,6 +531,10 @@ function card(r) {
         h += '<div style="opacity:0.7; font-size:90%;">Substat usefulness for this hero: ' +
             r.slots.map(s => esc(s.slot) + ' ' + s.value).join(' &middot; ') + '</div>';
     }
+    if (r.rows.length) {
+        h += '<div style="margin-top:8px;"><input type="submit" value="Fill optimizer minimums" class="gearPreviewButton" data-fill="' +
+            esc(r.name) + '" title="Select this hero in the Optimizer tab first, then click"></div>';
+    }
     h += '</div>';
     return h;
 }
@@ -518,6 +568,8 @@ async function refresh() {
             return report(hero, libraryFor(name), tier);
         });
         reports.sort((a, b) => (a.progress == null ? 999 : a.progress) - (b.progress == null ? 999 : b.progress));
+        lastReports = {};
+        for (var rep of reports) lastReports[rep.name] = rep;
         cards.innerHTML = reports.map(card).join('');
     } catch (e) {
         console.error('Star heroes: refresh failed', e);
@@ -547,6 +599,12 @@ function setup() {
         });
 
         document.getElementById('starHeroCards').addEventListener('click', event => {
+            const fill = event.target && event.target.closest ? event.target.closest('[data-fill]') : null;
+            if (fill) {
+                event.preventDefault();
+                fillOptimizer(fill.getAttribute('data-fill'));
+                return;
+            }
             const link = event.target && event.target.closest ? event.target.closest('[data-unstar]') : null;
             if (!link) return;
             event.preventDefault();

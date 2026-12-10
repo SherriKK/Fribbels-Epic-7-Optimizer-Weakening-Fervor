@@ -22,7 +22,8 @@ const DEFAULTS = {
     speedCheckAllSets: false,
     show: 'active',         // active | upgrade | stop | all
     set: '',                // '' = all sets
-    slot: ''                // '' = all gear slots
+    slot: '',               // '' = all gear slots
+    showAnalysis: false     // show the old detailed analysis (charts) below the advisor
 };
 
 const WEIGHTS = {
@@ -508,13 +509,29 @@ function enhancingTab() {
     }
 }
 
+// The old enhancing-tab analysis (preview, bars, charts) below the advisor
+const ANALYSIS_CLASSES = ['enhanceGuide', 'enhanceContainer', 'enhanceSecondRow', 'enhanceThirdRow'];
+var lastAnalyzed = null;
+
+function setAnalysisVisible(visible) {
+    const section = document.getElementById('enhancingSection') || document;
+    for (var cls of ANALYSIS_CLASSES) {
+        for (var el of section.getElementsByClassName(cls)) el.style.display = visible ? '' : 'none';
+    }
+}
+
+// Draws the analysis only when "Show detailed analysis" is on, and never scrolls the page
 async function showAnalysis(item) {
+    lastAnalyzed = item;
+    if (!settings.showAnalysis) {
+        setAnalysisVisible(false);
+        return;
+    }
     const tab = enhancingTab();
     if (!tab || !tab.redrawEnhanceGuide) return;
     try {
+        setAnalysisVisible(true);
         await tab.redrawEnhanceGuide(JSON.parse(JSON.stringify(item)));
-        const preview = document.getElementById('enhanceTabPreview');
-        if (preview) preview.scrollIntoView({behavior: 'smooth', block: 'start'});
     } catch (e) {
         console.error('Upgrade advisor: could not draw analysis', e);
     }
@@ -796,6 +813,40 @@ function ensureFilters() {
     });
 }
 
+// Checkbox to show or hide the detailed analysis; hidden by default so clicking a row keeps you in place
+function setupAnalysisToggle() {
+    try {
+        const show = document.getElementById('advShow');
+        if (show && !document.getElementById('advShowAnalysis')) {
+            const label = document.createElement('label');
+            label.innerHTML = '<input id="advShowAnalysis" type="checkbox"> Show detailed analysis below';
+            show.parentNode.appendChild(label);
+            const box = document.getElementById('advShowAnalysis');
+            box.checked = !!settings.showAnalysis;
+            box.addEventListener('change', () => {
+                settings.showAnalysis = box.checked;
+                saveSettings();
+                if (box.checked && lastAnalyzed) showAnalysis(lastAnalyzed);
+                else setAnalysisVisible(box.checked);
+            });
+        }
+        setAnalysisVisible(!!settings.showAnalysis);
+
+        // The magnifying glass on other tabs still opens the analysis here, even when it is hidden
+        const tab = enhancingTab();
+        if (tab && tab.redrawEnhanceGuideFromRemoteId && !tab.__advisorWrapped) {
+            const original = tab.redrawEnhanceGuideFromRemoteId;
+            tab.redrawEnhanceGuideFromRemoteId = function () {
+                setAnalysisVisible(true);
+                return original.apply(this, arguments);
+            };
+            tab.__advisorWrapped = true;
+        }
+    } catch (e) {
+        console.error('Upgrade advisor: analysis toggle failed', e);
+    }
+}
+
 // Fill the set list with the sets you actually own (below +15)
 function fillFilters() {
     const setSelect = document.getElementById('advSet');
@@ -843,6 +894,7 @@ function setup() {
     });
 
     ensureFilters();
+    setupAnalysisToggle();
 
     document.getElementById('advRefresh').addEventListener('click', () => refresh());
     document.getElementById('advUndo').addEventListener('click', () => undoLast());
