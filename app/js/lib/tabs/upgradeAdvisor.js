@@ -852,6 +852,13 @@ function setup() {
     if (label) label.addEventListener('click', onShow);
     const radio = document.getElementById('tab5');
     if (radio) radio.addEventListener('change', onShow);
+
+    // Star heroes report (separate file; if it fails, the advisor above keeps working)
+    try {
+        require('./starHeroes.js').setup();
+    } catch (e) {
+        console.error('Upgrade advisor: star heroes could not start', e);
+    }
 }
 
 if (typeof document !== 'undefined') {
