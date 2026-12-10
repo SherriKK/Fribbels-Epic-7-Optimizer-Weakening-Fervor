@@ -8,6 +8,9 @@ const LIB_KEY = 'starHeroesLibrary';
 const LIB_PATH_KEY = 'starHeroesLibraryPath';
 const STARS_KEY = 'starHeroesList';
 const TIER_KEY = 'starHeroesTier';
+const FILL_PCT_KEY = 'starHeroesFillPct';
+const SUIT_MIN_WEIGHT = 0.1;   // a stat this hero's players put at least 10% of their investment into
+const SUIT_MIN_SET_PCT = 10;   // a set at least 10% of this hero's builds wear
 
 const STATS = ['atk', 'hp', 'def', 'spd', 'cr', 'cd', 'eff', 'res'];
 const STAT_NAMES = {atk: 'Attack', hp: 'Health', def: 'Defense', spd: 'Speed', cr: 'Crit Chance',
@@ -240,6 +243,72 @@ function mainNotes(equipment, w) {
     return notes;
 }
 
+// Does this piece suit a starred hero? Looks at the substats (flat stats count half),
+// the main stat on Necklace/Ring/Boots, and whether the hero's players wear this set.
+// Generous on purpose: it is a hint for who a piece is for, not a rule.
+function suits(item, profile) {
+    if (!item || !profile || !profile.w) return false;
+    const w = profile.w;
+    const useful = type => {
+        const stat = STAT_OF_TYPE[type];
+        return !!stat && (w[stat] || 0) >= SUIT_MIN_WEIGHT;
+    };
+    const code = setCode(item.set);
+    if (!code || ((profile.setUsePct || {})[code] || 0) < SUIT_MIN_SET_PCT) return false;
+    if (['Necklace', 'Ring', 'Boots'].includes(item.gear) && item.main && !useful(item.main.type)) return false;
+    const subs = item.substats || [];
+    if (!subs.length) return false;
+    var count = 0;
+    for (var sub of subs) {
+        if (useful(sub.type)) count += ['Attack', 'Health', 'Defense'].includes(sub.type) ? 0.5 : 1;
+    }
+    const need = subs.length >= 4 ? 2.5 : 2;
+    return count >= need;
+}
+
+const SUB_NAMES = {atk: 'Attack %', hp: 'Health %', def: 'Defense %', spd: 'Speed', cr: 'Crit Chance',
+    cd: 'Crit Dmg', eff: 'Effectiveness', res: 'Effect Resist'};
+
+// One summary across all starred heroes: which substats, sets and slots to craft or upgrade for.
+// entries: [{report, lib}] ; heroes without a full build count their whole stat profile as still needed.
+function craftingFocus(entries) {
+    const need = {};
+    const sets = {};
+    const slots = {};
+    var heroes = 0;
+    for (var e of entries) {
+        const lib = e.lib;
+        const r = e.report;
+        if (!lib || !lib.priorities) continue;
+        heroes++;
+        for (var k of STATS) {
+            const w = lib.priorities[k] || 0;
+            if (!(w > 0)) continue;
+            const row = r && r.rows ? r.rows.find(x => x.stat == k) : null;
+            const missing = row ? (1 - row.done) : 1;
+            need[k] = (need[k] || 0) + w * missing;
+        }
+        const variant = (r && r.key && (lib.variants || []).find(v => v.sets == r.key)) || (lib.variants || [])[0];
+        if (variant) {
+            for (var token of variant.sets.split(' + ')) {
+                const c = token.split(' ')[0];
+                sets[c] = (sets[c] || 0) + 1;
+            }
+        }
+        if (r && r.slots && r.slots.length) {
+            const weakest = r.slots[0].slot;
+            slots[weakest] = (slots[weakest] || 0) + 1;
+        }
+    }
+    const topStats = Object.keys(need).filter(k => need[k] >= 0.02).sort((a, b) => need[b] - need[a]).slice(0, 4);
+    return {
+        heroes: heroes,
+        stats: topStats.map(k => ({stat: k, name: SUB_NAMES[k], need: Math.round(need[k] * 100) / 100})),
+        sets: Object.keys(sets).sort((a, b) => sets[b] - sets[a]).map(c => ({code: c, name: codeLabel(c), count: sets[c]})),
+        slots: Object.keys(slots).sort((a, b) => slots[b] - slots[a]).map(sl => ({slot: sl, count: slots[sl]}))
+    };
+}
+
 // Full report for one hero
 function report(hero, lib, tier) {
     const equipment = hero.equipment || {};
@@ -255,6 +324,7 @@ function report(hero, lib, tier) {
     }
 
     const key = setKey(equipment);
+    out.key = key;
     out.sets = setsLabel(key);
     const picked = pickTarget(lib, key, tier);
     out.source = picked.source;
@@ -397,6 +467,10 @@ function ensureSection() {
         '    <option value="top10">Top 10% builds</option>' +
         '    <option value="top1">Top 1% builds</option>' +
         '  </select></span>' +
+        '  <span>Fill optimizer at <select id="starHeroFillPct">' +
+        '    <option value="100">100%</option><option value="90">90%</option>' +
+        '    <option value="80">80%</option><option value="70">70%</option>' +
+        '  </select> of target</span>' +
         '  <input type="submit" value="Refresh" class="gearPreviewButton" id="starHeroRefresh">' +
         '  <input type="submit" value="Load hero library file" class="gearPreviewButton" id="starHeroLoad">' +
         '  <input type="file" id="starHeroFile" accept=".json" style="display:none">' +
@@ -405,6 +479,7 @@ function ensureSection() {
         '<div style="opacity:0.7; margin-bottom:6px;">Read only: nothing here changes your gear. ' +
         'Library numbers show what other players build, as a general tendency rather than a rule. ' +
         'Heroes furthest from their target are listed first.</div>' +
+        '<div id="starHeroFocus" style="margin-bottom:10px;"></div>' +
         '<div id="starHeroCards" style="display:flex; flex-wrap:wrap; gap:12px;"></div>';
     advisor.parentNode.insertBefore(section, advisor.nextSibling);
     return true;
@@ -435,11 +510,13 @@ function fillOptimizer(name) {
         return;
     }
 
+    const pctSelect = document.getElementById('starHeroFillPct');
+    const pct = pctSelect ? (parseInt(pctSelect.value) || 100) : 100;
     for (var stat of STATS) {
         const el = document.getElementById(OPTIMIZER_MIN[stat]);
         if (!el) continue;
         const row = r.rows.find(x => x.stat == stat);
-        el.value = row ? String(Math.round(row.target)) : '';
+        el.value = row ? String(Math.round(row.target * pct / 100)) : '';
         el.dispatchEvent(new Event('change', {bubbles: true}));
     }
 
@@ -449,8 +526,8 @@ function fillOptimizer(name) {
         if (typeof $ !== 'undefined') $('#tab1').trigger('click');
         else document.getElementById('tab1').click();
     } catch (e) {}
-    const message = 'Filled optimizer minimums for ' + heroLabel(name) + ' (' + tierName + '). Press Start. ' +
-        'If nothing is found, try Median, or lower one stat.';
+    const message = 'Filled optimizer minimums for ' + heroLabel(name) + ' (' + pct + '% of ' + tierName + '). Press Start. ' +
+        'If nothing is found, try a lower % or Median.';
     try {
         if (exists('Notifier') && global.Notifier.success) return global.Notifier.success(message);
     } catch (e) {}
@@ -539,6 +616,46 @@ function card(r) {
     return h;
 }
 
+function focusHtml(f) {
+    if (!f || !f.heroes) return '';
+    var h = '<div style="padding:10px; border:1px solid #666; border-radius:6px; max-width:780px;">';
+    h += '<b>Crafting and upgrade focus</b> <span style="opacity:0.7">(all ' + f.heroes + ' starred heroes with library data)</span>';
+    if (f.stats.length) {
+        h += '<div style="margin-top:4px;">Most needed substats: <b>' + f.stats.map(x => esc(x.name)).join(', ') + '</b></div>';
+    }
+    if (f.sets.length) {
+        h += '<div>Sets your stars use: ' + f.sets.map(x => esc(x.name) + ' (' + x.count + ')').join(', ') + '</div>';
+    }
+    if (f.slots.length) {
+        h += '<div>Weakest slots: ' + f.slots.map(x => esc(x.slot) + ' (' + x.count + ')').join(', ') + '</div>';
+    }
+    h += '<div style="opacity:0.6; font-size:85%; margin-top:2px;">Substats are ranked by how far your stars are from their target, weighted by how much each hero relies on the stat. ' +
+        'Sets are each hero\'s current combination if it is a common one, otherwise their most popular one.</div>';
+    h += '</div>';
+    return h;
+}
+
+// Starred heroes with library data, for the upgrade list's star tags and allowance
+function starProfiles() {
+    try {
+        if (!library) loadLibrary();
+        return readJSON(STARS_KEY, []).map(name => {
+            const lib = libraryFor(name);
+            return lib ? {name: name, label: heroLabel(name), w: lib.priorities, setUsePct: lib.setUsePct} : null;
+        }).filter(x => x);
+    } catch (e) {
+        console.error('Star heroes: could not read profiles', e);
+        return [];
+    }
+}
+
+// Tells the upgrade list that stars changed, so its star tags update
+function announce() {
+    try {
+        document.dispatchEvent(new Event('starHeroesChanged'));
+    } catch (e) {}
+}
+
 async function refresh() {
     try {
         if (!ensureSection()) return;
@@ -556,7 +673,9 @@ async function refresh() {
         const cards = document.getElementById('starHeroCards');
         if (!cards) return;
 
+        const focus = document.getElementById('starHeroFocus');
         if (!stars.length) {
+            if (focus) focus.innerHTML = '';
             cards.innerHTML = '<div style="opacity:0.7">No star heroes yet. Pick a hero above and click "Star hero".</div>';
             return;
         }
@@ -570,6 +689,7 @@ async function refresh() {
         reports.sort((a, b) => (a.progress == null ? 999 : a.progress) - (b.progress == null ? 999 : b.progress));
         lastReports = {};
         for (var rep of reports) lastReports[rep.name] = rep;
+        if (focus) focus.innerHTML = focusHtml(craftingFocus(reports.map(r => ({report: r, lib: libraryFor(r.name)}))));
         cards.innerHTML = reports.map(card).join('');
     } catch (e) {
         console.error('Star heroes: refresh failed', e);
@@ -589,6 +709,10 @@ function setup() {
             refresh();
         });
 
+        const pctSelect = document.getElementById('starHeroFillPct');
+        pctSelect.value = String(readJSON(FILL_PCT_KEY, 100));
+        pctSelect.addEventListener('change', () => writeJSON(FILL_PCT_KEY, parseInt(pctSelect.value) || 100));
+
         document.getElementById('starHeroAdd').addEventListener('click', () => {
             const pick = document.getElementById('starHeroPick');
             if (!pick || !pick.value) return;
@@ -596,6 +720,7 @@ function setup() {
             if (!stars.includes(pick.value)) stars.push(pick.value);
             writeJSON(STARS_KEY, stars);
             refresh();
+            announce();
         });
 
         document.getElementById('starHeroCards').addEventListener('click', event => {
@@ -611,6 +736,7 @@ function setup() {
             const name = link.getAttribute('data-unstar');
             writeJSON(STARS_KEY, readJSON(STARS_KEY, []).filter(n => n != name));
             refresh();
+            announce();
         });
 
         document.getElementById('starHeroRefresh').addEventListener('click', () => refresh());
@@ -632,6 +758,7 @@ function setup() {
                     if (file.path) writeJSON(LIB_PATH_KEY, file.path);
                     library = data;
                     refresh();
+                    announce();
                 } catch (e) {
                     alertUser('Could not read that file: ' + (e && e.message || e));
                 }
@@ -669,5 +796,8 @@ module.exports = {
     setNotes: setNotes,
     slotValue: slotValue,
     report: report,
-    pickHero: pickHero
+    pickHero: pickHero,
+    suits: suits,
+    craftingFocus: craftingFocus,
+    starProfiles: starProfiles
 };

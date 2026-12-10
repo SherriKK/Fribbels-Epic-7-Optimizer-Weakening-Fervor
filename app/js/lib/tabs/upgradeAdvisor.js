@@ -23,7 +23,8 @@ const DEFAULTS = {
     show: 'active',         // active | upgrade | stop | all
     set: '',                // '' = all sets
     slot: '',               // '' = all gear slots
-    showAnalysis: false     // show the old detailed analysis (charts) below the advisor
+    showAnalysis: false,    // show the old detailed analysis (charts) below the advisor
+    starAllowance: 4        // lower score bar at +9/+12 for pieces that suit a starred hero
 };
 
 const WEIGHTS = {
@@ -237,7 +238,27 @@ function rollInfo(item, type) {
 /*
     Returns null for finished (+15) gear, otherwise a row for the grid.
 */
-function analyze(item, s) {
+// Starred heroes this piece suits (see starHeroes.js). Never throws.
+function starNames(item, stars) {
+    if (!stars || !stars.length) return [];
+    try {
+        const mod = starModule();
+        if (!mod || !mod.suits) return [];
+        return stars.filter(p => mod.suits(item, p)).map(p => p.label || p.name);
+    } catch (e) {
+        return [];
+    }
+}
+
+function starModule() {
+    try {
+        return require('./starHeroes.js');
+    } catch (e) {
+        return null;
+    }
+}
+
+function analyze(item, s, stars) {
     if (!item || item.enhance >= 15) return null;
 
     const subs = item.substats || [];
@@ -271,6 +292,7 @@ function analyze(item, s) {
         game: gameScore(item),
         gameExp: '',
         equipped: item.equippedByName || '',
+        star: '',
         verdict: 'Upgrade',
         reason: '',
         speedNow: '',
@@ -285,6 +307,8 @@ function analyze(item, s) {
         row.reason = reason;
         return row;
     };
+    const suitsStars = starNames(item, stars);
+    row.star = suitsStars.length ? '\u2605 ' + suitsStars.join(', ') : '';
 
     // Not worth starting
     if (item.level == 0) return finish('Skip', 'Scan problem: fix this item on the Gear tab (Level = 0 filter) first');
@@ -368,9 +392,11 @@ function analyze(item, s) {
 
     // Game score pace at +9 and +12
     const game = row.game;
-    const bar12 = s.gameScoreAt12 - (DEFENSIVE_ARCHETYPES.includes(fit.name) ? s.roleAllowance : 0);
+    const starAllowance = suitsStars.length ? (Number(s.starAllowance) || 0) : 0;
+    const bar12 = s.gameScoreAt12 - (DEFENSIVE_ARCHETYPES.includes(fit.name) ? s.roleAllowance : 0) - starAllowance;
+    const starNote = starAllowance ? ' (star allowance -' + starAllowance + ')' : '';
     if (stage >= 4 && game < bar12) {
-        return finish('Stop', 'Score ' + game + ' at +12 is under the bar of ' + bar12);
+        return finish('Stop', 'Score ' + game + ' at +12 is under the bar of ' + bar12 + starNote);
     }
     if (stage == 3 && game < bar12 - 12) {
         return finish('Stop', 'Score ' + game + ' at +9 is far behind pace (want about ' + (bar12 - 8) + ')');
@@ -381,7 +407,7 @@ function analyze(item, s) {
     if (speedTracked) {
         reason = 'Speed ' + spd.value + ' now, about ' + row.speedExp + ' expected at +15 (best ' + row.speedBest + ')';
     } else if (stage >= 3) {
-        reason = 'Score on pace (' + game + ', bar ' + (stage >= 4 ? bar12 : bar12 - 8) + ')';
+        reason = 'Score on pace (' + game + ', bar ' + (stage >= 4 ? bar12 : bar12 - 8) + ')' + starNote;
     } else if (spd) {
         reason = 'Has speed; roll and check again';
     } else {
@@ -464,6 +490,7 @@ function initGrid() {
             {headerName: 'Score', field: 'game', width: 55, headerTooltip: 'In-game Equipment Score'},
             {headerName: 'Score@15', field: 'gameExp', width: 70, headerTooltip: 'Expected in-game Equipment Score at +15 (after reforge for level 85 gear)'},
             {headerName: 'Role', field: 'role', width: 85},
+            {headerName: 'Star', field: 'star', width: 130, tooltipField: 'star', headerTooltip: 'Starred heroes this piece suits'},
             {headerName: 'Equipped', field: 'equipped', width: 110}
         ],
         rowData: [],
@@ -486,7 +513,14 @@ async function refresh() {
 
     const response = await Api.getAllItems();
     const items = (response && response.items) || [];
-    rows = items.map(item => analyze(item, settings)).filter(x => x);
+    var stars = [];
+    try {
+        const mod = starModule();
+        stars = mod && mod.starProfiles ? mod.starProfiles() : [];
+    } catch (e) {
+        stars = [];
+    }
+    rows = items.map(item => analyze(item, settings, stars)).filter(x => x);
     ensureFilters();
     fillFilters();
     grid.gridOptions.api.setRowData(visibleRows());
@@ -813,6 +847,24 @@ function ensureFilters() {
     });
 }
 
+// "Star allowance" box next to the tank/bruiser allowance (built here, so app.html needs no change)
+function addStarAllowanceInput() {
+    try {
+        const role = document.getElementById('advRoleAllowance');
+        if (!role || document.getElementById('advStarAllowance')) return;
+        const span = document.createElement('span');
+        span.innerHTML = 'Star allowance <input id="advStarAllowance" type="number" min="0" style="width:50px" ' +
+            'title="Lower score bar at +9/+12 for pieces that suit a starred hero">';
+        const holder = role.parentNode;
+        if (holder && holder.tagName == 'SPAN' && holder.parentNode) holder.parentNode.insertBefore(span, holder.nextSibling);
+        else role.parentNode.insertBefore(span, role.nextSibling);
+        bindNumber('advStarAllowance', 'starAllowance');
+        document.addEventListener('starHeroesChanged', () => refresh());
+    } catch (e) {
+        console.error('Upgrade advisor: star allowance box failed', e);
+    }
+}
+
 // Checkbox to show or hide the detailed analysis; hidden by default so clicking a row keeps you in place
 function setupAnalysisToggle() {
     try {
@@ -876,6 +928,7 @@ function setup() {
         scoreInput.parentNode.firstChild.textContent = 'Score at +12 ';
     }
     bindNumber('advRoleAllowance', 'roleAllowance');
+    addStarAllowanceInput();
 
     const allSets = document.getElementById('advSpeedAllSets');
     allSets.checked = !!settings.speedCheckAllSets;
